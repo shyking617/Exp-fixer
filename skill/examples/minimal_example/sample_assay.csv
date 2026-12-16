@@ -1,0 +1,11 @@
+sample_id,batch,group,run_order,concentration_mg_L
+S01,Batch_A,Control,1,10.1
+S02,Batch_A,Control,2,10.3
+S03,Batch_A,Control,3,9.9
+S04,Batch_A,Treated,4,10.4
+S05,Batch_A,Treated,5,28.4
+S06,Batch_B,Control,6,10.0
+S07,Batch_B,Control,7,10.2
+S08,Batch_B,Treated,8,>ULOQ
+S09,Batch_B,Treated,9,
+S10,Batch_B,Treated,10,10.5

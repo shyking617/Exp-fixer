@@ -1,0 +1,42 @@
+{
+  "version": "1.1.0",
+  "description": "Multi-method anomaly detection, trend, and computational experiment thresholds.",
+  "tabular": {
+    "modified_z_soft": 3.0,
+    "modified_z_strict": 3.5,
+    "tukey_iqr_soft": 1.5,
+    "tukey_iqr_extreme": 3.0,
+    "classic_z_threshold": 3.0,
+    "min_replicates": 3,
+    "min_group_size_for_within_group_outlier": 4,
+    "spearman_trend_alpha": 0.05,
+    "spearman_min_points": 5
+  },
+  "curves": {
+    "grid_points": 200,
+    "feature_mad_z_soft": 3.0,
+    "feature_mad_z_strict": 3.5,
+    "envelope_rmse_mad_z": 3.5,
+    "envelope_max_abs_mad_z": 4.0,
+    "saturation_plateau_fraction": 0.02,
+    "saturation_min_run_length": 5,
+    "step_irregularity_cv_threshold": 0.05,
+    "min_valid_points": 5
+  },
+  "splits_comparison": {
+    "alpha": 0.05,
+    "bootstrap_iterations": 2000,
+    "bootstrap_seed": 42,
+    "small_split_caution_n": 10,
+    "split_diff_mad_z": 3.0
+  },
+  "reconciliation": {
+    "default_rel_tol": 0.02,
+    "default_abs_tol": 1e-6,
+    "unit_ratio_alert_factors": [0.001, 0.01, 0.1, 10.0, 100.0, 1000.0],
+    "unit_ratio_rel_tol": 0.05
+  },
+  "pdf": {
+    "low_text_char_threshold": 40
+  }
+}

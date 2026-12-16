@@ -1,0 +1,31 @@
+{
+  "case_id": "example-synth-assay-01",
+  "status": "complete",
+  "trends": {
+    "note": "合成示意输出，仅完成给定读数的判读。原因待复核。",
+    "summary": "10 行中 8 个数值，中位数 10.25 mg/L。5 个对照中位数 10.1，范围 9.9–10.3。处理组 3 个可读值中位数 10.5，相差 +0.4 mg/L。暂去 S05 时处理组中位数 10.45，差 +0.35。处理组还有超上限和缺测，不能据此估计完整处理效应。run_order 与批次相连，不能分开解释时间和批次。",
+    "iqr_mg_L": 0.35,
+    "quantiles": "E2:E11 仅数值，线性插值 Q1=10.075，Q3=10.425，原始 MAD=0.20。"
+  },
+  "anomalies": [
+    {"sample_id":"S05","location":"sample_assay.csv!E6","batch":"Batch_A","group":"Treated","observed":28.4,"baseline_median":10.25,"delta_mg_L":18.15,"modified_z":61.21004,"classic_z":2.47368,"methods_triggered":["modified_z>=3.0","modified_z>=3.5","tukey_iqr>1.5","tukey_iqr>3.0"],"consensus_level":"high_consensus","note":"总体与批次 A 两次命中同一格。相对同批对照中位数 10.1 高 18.3。经典 Z 未达 3，统计异常不等于仪器超限。"},
+    {"sample_id":"S08","location":"sample_assay.csv!E9","batch":"Batch_B","observed":">ULOQ","note":"仅有上限超出标记，真实值和限值未知，不认定设备削顶。"},
+    {"sample_id":"S09","location":"sample_assay.csv!E10","batch":"Batch_B","observed":null,"note":"原始空白，缺失机制未知。"}
+  ],
+  "candidate_causes": [
+    {"rank":1,"tier":"C","hypothesis":"部分处理对象存在较高响应","support":"E6 高读数与 E9 超限均处于处理组，跨两个批次。","against":"E5、E11 接近对照，E9 无定量值。","confounding":"处理组特有的数据处理也可产生此模式。","test":"先核对样本身份与转换记录。仅在独立复测保持处理差异时上调。"},
+    {"rank":2,"tier":"D","hypothesis":"S05 局部换算错误","support":"E6 与同批 E2:E5 不一致，只提示局部影响。","against":"缺原始导出和系数，不能解释 E9。","confounding":"个体差异同样可解释。","test":"由独立原记录重算。如与 E6 一致则削弱此解释。"}
+  ],
+  "verification_steps": [
+    {"step":"V1","action":"按 sources 命令复算。整体上围栏 Q3+3×IQR=11.475，核对 E6 越界、E9 超限、E10 空白。若分母不是 8，先核查解析。"},
+    {"step":"V2","action":"索取 S05、S08、S09 对应原始导出、量程及记录映射。按批准方法对账，超出记录精度则暂停组间判断并追查转换。"}
+  ],
+  "followup_experiments": [
+    {"gap":"Batch_B 处理组仅 E11 有数值，无法估计其组内方差。","plan":"经负责人确认后，按批匹配处理和对照，固定方法和量程，随机化采集顺序。先由先导变异与目标精度规划独立样本数，分别报告各批处理减对照差及区间。若对照失效或再超限，暂停定量解释。"}
+  ],
+  "sources": [
+    {"file":"sample_assay.csv","rows_used":"A1:E11","rules":"../../references/thresholds.json v1.1.0","repro_cmd":"python3 ../../scripts/exp_audit.py tabular sample_assay.csv --group-cols batch,group --value-cols concentration_mg_L","changes":"保留全部原始行。去 S05 只用于敏感性分析。"}
+  ],
+  "uncertainty": ["样本独立性、真实量程、方法版本和批次内随机化均无记录。"],
+  "confirmation_items": ["复测前确认仪器与材料、时间费用、许可范围和安全伦理要求。"]
+}
