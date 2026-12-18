@@ -56,6 +56,7 @@ def _summarize_tabular(res: Dict[str, Any]) -> Dict[str, Any]:
                 "mean": c.get("stats", {}).get("mean"),
                 "sd": c.get("stats", {}).get("sd"),
                 "trend_significant": (c.get("trend_vs_row_order") or {}).get("significant"),
+                "contrast": c.get("contrast"),
             }
             for c in sh.get("columns", [])[:25]
         ]
@@ -143,7 +144,13 @@ def _emit(
             "error": full_res.get("error"),
             "warning": full_res.get("warning"),
             "overall_status": full_res.get("overall_status"),
-            "counts": full_res.get("anomaly_counts"),
+            "counts": full_res.get("anomaly_counts", full_res.get("counts")),
+            "trace_valid_total": [full_res.get("n_valid_traces"), full_res.get("n_trace_files")]
+            if "traces" in full_res
+            else None,
+            "axes": full_res.get("trace_columns_info"),
+            "metadata_error": (full_res.get("metadata_link") or {}).get("error"),
+            "envelope_skip": (full_res.get("envelope_summary") or {}).get("skipped"),
             "sheet_index": [
                 {
                     "sheet": s.get("sheet"),
@@ -170,6 +177,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_scan.add_argument("--out", help="Write full JSON output to path.")
     p_scan.add_argument("--full-json", action="store_true", help="Print full JSON to stdout.")
 
+    ranges = sub.add_parser("ranges", help="List worksheet blocks and recompute explicit raw ranges.")
+    ranges.add_argument("path")
+    ranges.add_argument("--plan", help="JSON array of A1 range checks")
+    ranges.add_argument("--out")
+    ranges.add_argument("--full-json", action="store_true")
+
     # tabular
     p_tab = sub.add_parser(
         "tabular", help="Profile .xlsx (all sheets) or .csv/.tsv tables and split experiments."
@@ -177,6 +190,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_tab.add_argument("path", help="Path to .xlsx, .csv, or .tsv file.")
     p_tab.add_argument("--sheets", help="Comma-separated sheet names (default: all).")
     p_tab.add_argument("--group-cols", help="Comma-separated grouping column names.")
+    p_tab.add_argument(
+        "--contrast",
+        nargs=3,
+        metavar=("FIELD", "TEST", "REFERENCE"),
+        help="Unpaired descriptive differences within other --group-cols strata.",
+    )
     p_tab.add_argument("--value-cols", help="Comma-separated target numeric column names.")
     p_tab.add_argument("--mode", choices=["auto", "tabular", "splits"], default="auto")
     p_tab.add_argument("--split-col", help="Split/fold column name for splits mode.")
@@ -198,6 +217,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_cur.add_argument("--group-col", help="Batch/group column in metadata.")
     p_cur.add_argument("--x-col", help="Trace X column index (0-based) or name substring.")
     p_cur.add_argument("--y-col", help="Trace Y column index (0-based) or name substring.")
+    p_cur.add_argument("--decimal-comma", action="store_true", help="Decimal comma in semicolon/tab traces.")
+    p_cur.add_argument(
+        "--peak-direction",
+        choices=("min", "max"),
+        default="max",
+        help="Select signed minimum or maximum; retain original values.",
+    )
+    p_cur.add_argument(
+        "--fit-window",
+        type=float,
+        nargs=2,
+        metavar=("X_LO", "X_HI"),
+        help="Fit y = slope*x + intercept on this closed x interval.",
+    )
     p_cur.add_argument("--plot-dir", help="Directory to save curves_diagnostic.png.")
     p_cur.add_argument("--thresholds", help="Custom thresholds JSON file.")
     p_cur.add_argument("--out", help="Write full JSON output to path.")
@@ -257,6 +290,20 @@ def main(argv: Optional[List[str]] = None) -> int:
         _emit(full, _summarize_scan(full), args.out, args.full_json, args.brief)
         return 0
 
+    if args.cmd == "ranges":
+        import json
+
+        from range_audit import audit
+
+        plan = json.loads(Path(args.plan).read_text(encoding="utf-8-sig")) if args.plan else None
+        report = audit(args.path, plan)
+        summary = {
+            "checks": report["counts"],
+            "sheets": [[i["sheet"], i["shape"], len(i["blocks"])] for i in report["inventory"]],
+        }
+        _emit(report, summary if args.out else report, args.out, args.full_json, args.brief)
+        return 0
+
     if args.cmd == "tabular":
         from tabular_engine import profile_tabular
 
@@ -268,6 +315,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             mode=args.mode,
             split_col=args.split_col,
             lower_is_better=_split_csv_arg(args.minimize) or (),
+            contrast=args.contrast,
             estimator_col=args.estimator_col,
             thresholds_path=args.thresholds,
         )
@@ -286,6 +334,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             x_col=args.x_col,
             y_col=args.y_col,
             metadata_sheet=args.metadata_sheet,
+            decimal_comma=args.decimal_comma,
+            peak_direction=args.peak_direction,
+            fit_window=args.fit_window,
             plot_dir=args.plot_dir,
             thresholds_path=args.thresholds,
         )

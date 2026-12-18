@@ -29,3 +29,24 @@ for sh in read_xlsx_workbook(sys.argv[1])["sheets"]:
 5. 对每个主指标和临界对象写对账行。保留原始数、独立复算数、工作簿缓存/报告数、论文数、可比单位、绝对差和相对差分母。先核实四舍五入精度、截尾、不同分母、不同筛选范围和换算，再判定冲突。若只知展示精度，可用末位半单位检查四舍五入相容性并说明假设。10 倍比值只提示查换算，不能直接改数。
 6. 在已对齐的一行一键表上运行 `python3 "$A" reconcile "$LEFT" "$RIGHT" --left-id-col "$ID1" --right-id-col "$ID2" --left-val-col "$V1" --right-val-col "$V2" --out "$W/diff.json"`。多重键先合成无冲突 ID，日期/批次/剂量/方法相同才可比。工作簿需指定相应 sheet，检查行号。显式指定有依据的 `--rel-tol`、`--abs-tol`，工具默认 2% 或 1e-6 仅作筛查，相对差分母取两绝对值较大者。
 7. 最终按“可复现、仅舍入相容、方法依赖、矛盾、无法核实”逐项归类。冲突两种口径都保留，给出会改变与不会改变的结论。仅当材料提供适用阈值、方向、边界等号及聚合层级时才判断合规。若有争议，展示两种解释及需谁确认的原始记录。没有原始数据支撑的论文结论仅作引述。
+
+## 跨区块复算
+
+```bash
+python3 "$A" ranges "$BOOK" --out "$W/areas.json"
+python3 "$A" ranges "$BOOK" --plan "$W/plan.json" --out "$W/checks.json"
+```
+
+首条给每页尺寸、连续非空行及其非空列区块、少量带坐标的原值和缺缓存位置。连续标题可能连起独立区块，须核对实际布局。第二条读取自己按原件写的 JSON 数组。下列仅演示输入格式，全部值和位置替换成实际材料。表内、论文两个对照可用相同原区间及不同 id。
+
+```json
+[
+  {"id":"mean-table","sheet":"Raw","range":"C4:C9","stat":"mean","unit":"mg/L","reported":{"sheet":"Summary","cell":"B7","unit":"mg/L","decimals":2}},
+  {"id":"sd-paper","sheet":"Raw","range":"C4:C9","stat":"sd_sample","unit":"mg/L","reported":{"source":"example.pdf p.3 Table 2 row X","value":1.23,"unit":"mg/L","decimals":2}}
+]
+```
+
+- stat 支持 mean、median、sum、min、max、sd_sample、sd_population 和 rsd_pct（样本标准差除以均值绝对值再乘 100，近零均值不解释）。CSV/TSV 的 sheet 取文件名去掉最后一个扩展名。每项只选同一指标的原始数字矩形，不能混入小计、单位行或派生公式。reported 可省略。计划中的值、单位和展示位数由 Agent 回看原件确认。Excel 比例存储值与展示百分数先统一，不盲比。
+- delta 为复算减报告值。无展示位数仅列差值。有位数只检查是否位于半个末位单位内，边界需核查舍入方式。复算相容不能证明原公式正确。输入含缺测、删失、文本或公式，输出 unresolved 和阻塞格，按原方法单独处理。统计口径、单位、阈值不清时并列可能口径和决策影响，不能直接判定质量合格。对非连续、加权、校准逆算等关系在 W 自行重算，记录中间量和每个来源。
+
+均值与有明确展示位数的报告冲突时，查看 `single_omission_candidates`。这是一项逐一暂去单格的诊断。列出所有能落回舍入范围的候选及总尝试数。即使只有一个吻合，也需用原公式范围、筛选状态、历史版本或日志判断是否实际漏算。保留全量结果。见 [可复跑示例](../examples/mean_check/README.md)。

@@ -58,13 +58,14 @@ def _resolve_col_idx(
             idx = int(s)
             if 0 <= idx < n_cols:
                 return idx
+            raise ValueError(f"Column {idx} outside table with {n_cols} columns")
         sl = s.lower()
         exact = [i for i, c in enumerate(col_names) if sl == c.lower()]
         hits = exact or [i for i, c in enumerate(col_names) if sl in c.lower()]
         if len(hits) == 1:
             return hits[0]
         raise ValueError(f"Missing/ambiguous axis {spec!r} in {col_names}")
-    if n_cols >= 3 and hint_re is not None and col_names:
+    if n_cols >= 2 and hint_re is not None and col_names:
         for ci, cn in enumerate(col_names):
             if ci == exclude_idx:
                 continue
@@ -79,6 +80,7 @@ def _parse_single_trace(
     path: Path,
     x_col: Optional[str] = None,
     y_col: Optional[str] = None,
+    decimal_comma: bool = False,
 ) -> Dict[str, Any]:
     text, enc = read_text_auto(path)
     lines = text.splitlines()
@@ -101,6 +103,10 @@ def _parse_single_trace(
             continue
         sep = next((d for d in ("\t", ";", ",") if d in raw), None)
         parts = [p.strip() for p in next(csv.reader([raw], delimiter=sep))] if sep else s.split()
+        if decimal_comma:
+            if sep == ",":
+                raise ValueError("Decimal comma requires tab or semicolon delimiters")
+            parts = [p.replace(",", ".") for p in parts]
         nums: List[Optional[float]] = []
         parseable = 0
         for p in parts:
@@ -149,7 +155,15 @@ def _parse_single_trace(
         xi, yi = -1, 0
         x_col_used, y_col_used = "index", (col_names[0] if col_names else "col_0")
     elif n_cols_seen >= 2:
-        xi = _resolve_col_idx(x_col, col_names, n_cols_seen, 0, X_COL_HINTS, exclude_idx=None)
+        hinted_y = [i for i, h in enumerate(col_names) if Y_COL_HINTS.search(h)]
+        reserved = (
+            _resolve_col_idx(y_col, col_names, n_cols_seen, 1)
+            if y_col is not None
+            else hinted_y[0]
+            if len(hinted_y) == 1
+            else None
+        )
+        xi = _resolve_col_idx(x_col, col_names, n_cols_seen, 0, X_COL_HINTS, exclude_idx=reserved)
         yi = _resolve_col_idx(y_col, col_names, n_cols_seen, 1, Y_COL_HINTS, exclude_idx=xi)
         if xi == yi:
             raise ValueError("Identical x/y columns")
@@ -419,6 +433,7 @@ def _link_metadata(
     for st in trace_stems:
         norm_to_stems.setdefault(_norm_id_token(st), []).append(st)
 
+    ties = []
     best_choice: Optional[Tuple[int, Optional[str], int, List[str], List[List[str]], int, bool]] = None
     for sname, h_row_1, headers, data_rows in candidates:
         for ci, h in enumerate(headers):
@@ -430,12 +445,17 @@ def _link_metadata(
             norm_hits = sum(len(norm_to_stems[nv]) for nv in norm_vals if nv in norm_to_stems)
             use_norm = norm_hits > exact_hits
             score = max(exact_hits, norm_hits)
+            if best_choice and score == best_choice[0] and score > 0:
+                ties.append((sname, h))
             if best_choice is None or score > best_choice[0]:
+                ties = [(sname, h)]
                 best_choice = (score, sname, h_row_1, headers, data_rows, ci, use_norm)
 
-    if best_choice is None:
+    if best_choice is None or best_choice[0] == 0:
         return {"metadata_path": str(metadata_path), "error": "no_matching_id_column"}
 
+    if len(ties) > 1:
+        return {"error": "ambiguous metadata source, set --metadata-sheet and --id-col", "candidates": ties}
     _, sheet_used, header_row_1based, headers, data_rows, best_id_idx, use_norm_match = best_choice
     resolved_id_col = headers[best_id_idx]
     resolved_group_col: Optional[str] = None
@@ -608,10 +628,19 @@ def profile_curves(
     metadata_sheet: Optional[str] = None,
     plot_dir: Optional[str | Path] = None,
     thresholds_path: Optional[str | Path] = None,
+    decimal_comma: bool = False,
+    fit_window: Optional[Sequence[float]] = None,
+    peak_direction: str = "max",
 ) -> Dict[str, Any]:
     """Profile batch 1D traces, build robust reference envelope, inspect MATLAB files, and link metadata."""
     thresholds = load_thresholds(thresholds_path)
     cfg = thresholds.get("curves", {})
+    if peak_direction not in {"min", "max"}:
+        raise ValueError("peak_direction must be min or max")
+    if fit_window is not None and (
+        len(fit_window) != 2 or not np.isfinite(fit_window).all() or fit_window[1] <= fit_window[0]
+    ):
+        raise ValueError("Supply an increasing finite physical x interval")
     root = Path(input_path)
     meta_p = Path(metadata_path).resolve() if metadata_path else None
 
@@ -656,7 +685,7 @@ def profile_curves(
     cols_schema_info: Optional[Dict[str, Any]] = None
     for tf in trace_files:
         try:
-            parsed = _parse_single_trace(tf, x_col=x_col, y_col=y_col)
+            parsed = _parse_single_trace(tf, x_col=x_col, y_col=y_col, decimal_comma=decimal_comma)
         except (ValueError, OSError, csv.Error) as exc:
             features.append(
                 dict(stem=tf.stem, file=str(tf), reason=str(exc), nan_count=0, valid_for_envelope=False)
@@ -668,7 +697,9 @@ def profile_curves(
                 "x_col_used": parsed.get("x_col_used"),
                 "y_col_used": parsed.get("y_col_used"),
             }
-        features.append(_extract_curve_features(parsed, cfg))
+        feature = _extract_curve_features(parsed, cfg)
+        _measure_trace(parsed, feature, peak_direction, fit_window)
+        features.append(feature)
 
     valid_feats = [f for f in features if f.get("valid_for_envelope")]
     invalid_feats = [
@@ -679,7 +710,14 @@ def profile_curves(
 
     envelope_summary: Dict[str, Any] = {}
     ranked_anomalies: List[Dict[str, Any]] = []
-    feature_names = ["y_max", "y_min", "auc_trapz", "max_pos_slope", "x_at_ymax", "noise_mad_diff"]
+    feature_names = [
+        "y_max",
+        "y_min",
+        "auc_trapz",
+        "max_pos_slope" if peak_direction == "max" else "max_neg_slope",
+        "x_at_selected_peak",
+        "noise_mad_diff",
+    ]
     mod_soft = float(cfg.get("feature_mad_z_soft", 3.0))
     mod_strict = float(cfg.get("feature_mad_z_strict", 3.5))
     env_rmse_thr = float(cfg.get("envelope_rmse_mad_z", 3.5))
@@ -762,7 +800,7 @@ def profile_curves(
             "x_grid_min": float(x_grid[0]),
             "x_grid_max": float(x_grid[-1]),
             "n_curves_in_envelope": len(valid_feats),
-            "median_peak_y": float(np.nanmax(med_curve)),
+            "median_peak_y": float(np.nanmax(med_curve) if peak_direction == "max" else np.nanmin(med_curve)),
             "median_end_y": float(med_curve[-1]),
             "envelope_rmse_median": float(np.nanmedian(rmses)) if np.isfinite(rmses).any() else None,
         }
@@ -810,12 +848,14 @@ def profile_curves(
                 )
 
             if triggers:
-                n_strong = sum(
-                    1
+                # A standardized envelope RMSE and the same RMSE threshold are one signal.
+                strong = {
+                    "envelope" if t["metric"].startswith("envelope_") else t["metric"]
                     for t in triggers
                     if t.get("mod_z", 0.0) >= mod_strict
                     or t["metric"] in ("saturation_plateau", "envelope_rmse_raw")
-                )
+                }
+                n_strong = len(strong)
                 if n_strong >= 2:
                     consensus = "high_consensus"
                 elif len(triggers) >= 2 or max_score >= mod_strict or f["saturation_suspected"]:
@@ -885,8 +925,23 @@ def profile_curves(
         else None
     )
 
+    grouped = _group_peaks(features, cfg) if metadata_link and metadata_link.get("group_col_used") else []
+    index = {f["file"]: f for f in features}
+    for a in ranked_anomalies:
+        detail = index[a["file"]]
+        a.update(
+            metadata=detail.get("metadata"),
+            selected_peak=detail["selected_peak"],
+            group_comparison=detail.get("group_comparison"),
+        )
     return {
         "input_path": str(root),
+        "measurement_settings": {
+            "decimal_comma": decimal_comma,
+            "peak_direction": peak_direction,
+            "fit_window": fit_window,
+        },
+        "peak_groups": grouped,
         "trace_columns_info": cols_schema_info,
         "n_trace_files": len(trace_files),
         "n_valid_traces": len(valid_feats),
@@ -911,3 +966,103 @@ def profile_curves(
         "matlab_data": [_inspect_mat_file(p) for p in mat_files],
         "matlab_scripts": [_inspect_m_script(p) for p in m_files],
     }
+
+
+def _measure_trace(parsed, feature, direction, window):
+    """Localize a signed peak and the largest subsequent loss without assuming fracture."""
+    x, y, lines = parsed["x"], parsed["y"], np.asarray(parsed["valid_lines"])
+    if not len(x):
+        return
+    sign = 1 if direction == "max" else -1
+    k = int(np.argmax(y * sign))
+    feature["selected_peak"] = {
+        "x": x[k],
+        "y": y[k],
+        "line": int(lines[k]),
+        "ties": int(np.sum(y == y[k])),
+        "at_endpoint": k in (0, len(x) - 1),
+    }
+    feature["x_at_selected_peak"] = x[k]
+    loss = -sign * np.diff(y)
+    eligible = np.flatnonzero((np.arange(len(loss)) >= k) & (np.diff(lines) == 1) & (loss > 0))
+    if eligible.size:
+        j = eligible[np.argmax(loss[eligible])]
+        feature["largest_postpeak_step"] = {
+            "lines": lines[j : j + 2],
+            "x": x[j : j + 2],
+            "y": y[j : j + 2],
+            "signed_delta": y[j + 1] - y[j],
+        }
+    if window is None:
+        return
+    a, b = window
+    ix = np.flatnonzero((x >= a) & (x <= b))
+    fit = feature["window_fit"] = {"n": len(ix), "requested": window}
+    if len(ix) < 3 or np.any(np.diff(x) <= 0) or x[0] > a or x[-1] < b or np.any(np.diff(lines[ix]) != 1):
+        fit["status"] = "unresolved: check coverage, monotonicity, gaps or n"
+        return
+    xx, yy = x[ix], y[ix]
+    dx = xx - xx.mean()
+    slope = float(dx @ (yy - yy.mean()) / (dx @ dx))
+    intercept = float(yy.mean() - slope * xx.mean())
+    residual = yy - (slope * xx + intercept)
+    ss = float(np.sum((yy - yy.mean()) ** 2))
+    fit.update(
+        status="computed",
+        lines=[lines[ix[0]], lines[ix[-1]]],
+        actual=[xx[0], xx[-1]],
+        slope=slope,
+        intercept=intercept,
+        rmse=float(np.sqrt(np.mean(residual**2))),
+        r2=1 - float(residual @ residual) / ss if ss else None,
+        extends_past_peak=bool(ix[-1] > k),
+    )
+
+
+def _group_peaks(features, cfg):
+    """Compare linked peaks on identical axes. No sorting or merging of raw sample IDs."""
+    groups = {}
+    for f in features:
+        group = (f.get("metadata") or {}).get("group")
+        if group and group != "(blank)":
+            key = (group, f.get("x_col_used"), f.get("y_col_used"))
+            groups.setdefault(key, []).append(f)
+    result = []
+    for (group, x, y), members in groups.items():
+        good = [f for f in members if f.get("valid_for_envelope")]
+        rec = dict(
+            group=group,
+            axes=[x, y],
+            n_linked=len(members),
+            n_used=len(good),
+            excluded_files=[f["file"] for f in members if not f.get("valid_for_envelope")],
+        )
+        result.append(rec)
+        if not good:
+            continue
+        vals = np.array([f["selected_peak"]["y"] for f in good])
+        q1, med, q3 = np.percentile(vals, [25, 50, 75])
+        scale = 1.4826 * np.median(np.abs(vals - med))
+        rec.update(
+            median=med,
+            q1=q1,
+            q3=q3,
+            mad_scaled=scale,
+            mean=vals.mean(),
+            sd=vals.std(ddof=1) if len(vals) > 1 else None,
+        )
+        for f, v in zip(good, vals):
+            z = (v - med) / scale if len(vals) >= 4 and scale > 1e-12 else None
+            f["group_comparison"] = dict(
+                group=group,
+                n=len(vals),
+                median=med,
+                delta=v - med,
+                signed_robust_z=z,
+                thresholds_crossed=[
+                    t
+                    for t in (cfg.get("feature_mad_z_soft", 3.0), cfg.get("feature_mad_z_strict", 3.5))
+                    if z is not None and abs(z) >= t
+                ],
+            )
+    return result

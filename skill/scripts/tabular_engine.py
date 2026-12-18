@@ -468,10 +468,11 @@ def _analyze_splits_mode(
                             }
                         )
                     if n_m >= 3 and abs(mean_d) > 1e-12:
-                        loo_mean = float(np.mean(np.delete(diffs, k)))
+                        loo_mean = float((diffs.sum() - diffs[k]) / (n_m - 1))
                         if (loo_mean > 0 > mean_d) or (loo_mean < 0 < mean_d) or abs(loo_mean) <= 1e-12:
                             loo_sign_flip = True
 
+                largest = float(np.max(np.abs(diffs)))
                 per_split_deltas = [
                     {
                         "split": sp,
@@ -495,6 +496,20 @@ def _analyze_splits_mode(
                         "only_in_a": only_a,
                         "only_in_b": only_b,
                         "diff_a_minus_b": diff_stats,
+                        "zero_mad_deviations": [
+                            s
+                            for s, d in zip(common_splits, diffs)
+                            if mad_sd <= 1e-12 and abs(d - med_d) > 1e-12
+                        ],
+                        "leave_one_out_range": [
+                            min(d["mean_without_split"] for d in per_split_deltas),
+                            max(d["mean_without_split"] for d in per_split_deltas),
+                        ]
+                        if n_m > 1
+                        else None,
+                        "largest_abs_difference_splits": [
+                            s for s, d in zip(common_splits, diffs) if abs(abs(d) - largest) <= 1e-12
+                        ],
                         "wins_a": wins_a,
                         "ties": ties,
                         "wins_b": wins_b,
@@ -541,6 +556,7 @@ def _profile_single_table(
     estimator_col: Optional[str],
     thresholds: Dict[str, Any],
     lower_is_better: Sequence[str] = (),
+    contrast: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
     cfg_tab = thresholds.get("tabular", {})
     cfg_splits = thresholds.get("splits_comparison", {})
@@ -615,13 +631,25 @@ def _profile_single_table(
     eff_split_col = split_col if (split_col and split_col in headers) else None
     eff_est_col = estimator_col if (estimator_col and estimator_col in headers) else None
     if eff_split_col is None:
-        for h in headers:
-            if any(k in h.lower() for k in SPLIT_COL_HINTS):
-                eff_split_col = h
+        # Prefer the actual split identifier over an earlier seed or a CV metric.
+        for key in SPLIT_COL_HINTS:
+            eff_split_col = next(
+                (h for h in headers if h.lower() in (key, key + "_id", key + "_index", key + " id")), None
+            )
+            if eff_split_col:
                 break
+        if not eff_split_col:
+            eff_split_col = next(
+                (h for h in headers if re.search(r"(?i)(?:^|[ _-])(split|fold|partition)(?:$|[ _-])", h)),
+                None,
+            )
     if eff_est_col is None:
         for h in headers:
-            if any(k in h.lower() for k in ESTIMATOR_COL_HINTS):
+            if value_cols and h in value_cols:
+                continue
+            if any(
+                h.lower() in (k, k + "_id", k + "_name", k + " id", k + " name") for k in ESTIMATOR_COL_HINTS
+            ):
                 eff_est_col = h
                 break
 
@@ -633,12 +661,25 @@ def _profile_single_table(
             f"{sheet_name}: missing columns {missing_cols}, inferred {headers}. Select --sheets or reshape."
         )
     active_group_cols = resolved_group_cols if group_cols else resolved_group_cols[:3]
+    if contrast and (
+        len(contrast) != 3
+        or contrast[0] not in (group_cols or [])
+        or not value_cols
+        or contrast[1] == contrast[2]
+        or set(group_cols) & set(value_cols)
+    ):
+        raise ValueError(
+            "--contrast needs two distinct levels of one --group-cols column and explicit --value-cols"
+        )
     control_baseline_detected: List[Dict[str, str]] = []
     for gcol in active_group_cols:
         gi = h_to_i[gcol]
         gvals = sorted({(row[gi].strip() if gi < len(row) else "") for _, row in data_rows_with_idx} - {""})
         for gv in gvals:
-            if any(ch in gv.lower() for ch in CONTROL_VAL_HINTS):
+            if any(
+                (ch in gv if not ch.isascii() else re.search(r"(?<![a-z])" + ch + r"(?![a-z])", gv.lower()))
+                for ch in (*CONTROL_VAL_HINTS, "reference")
+            ):
                 control_baseline_detected.append({"group_col": gcol, "value": gv})
 
     columns_summary: List[Dict[str, Any]] = []
@@ -731,6 +772,9 @@ def _profile_single_table(
                 slot["n_rows"] = len(slot["cells"])
                 slot["limited_numeric_n"] = slot["stats"]["n"] < min_rep
             col_info["joint_groups"] = list(strata.values())
+
+        if contrast and is_target_value:
+            col_info["contrast"] = _contrast(contrast, group_cols, h_to_i, data_rows_with_idx, ci, col_letter)
 
         if n_missing:
             edge_flags.append({"type": "missing", "column": col_name, "count": n_missing})
@@ -881,7 +925,7 @@ def _profile_single_table(
             "threshold_sensitive": sum(1 for a in anomalies if a["consensus_level"] == "threshold_sensitive"),
             "borderline": sum(1 for a in anomalies if a["consensus_level"] == "borderline"),
         },
-        "edge_case_flags": edge_flags,
+        "edge_case_flags": [f for f in edge_flags if not value_cols or f.get("column") in value_cols],
         "splits_analysis": splits_analysis,
     }
 
@@ -896,6 +940,7 @@ def profile_tabular(
     estimator_col: Optional[str] = None,
     thresholds_path: Optional[str | Path] = None,
     lower_is_better: Sequence[str] = (),
+    contrast: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
     """Profile an .xlsx workbook (all sheets) or CSV/TSV file."""
     p = Path(path)
@@ -926,6 +971,7 @@ def profile_tabular(
                 estimator_col=estimator_col,
                 thresholds=thresholds,
                 lower_is_better=lower_is_better,
+                contrast=contrast,
             )
             sheet_reports.append(rep)
         if sheets and set(sheets) - {sh["name"] for sh in wb["sheets"]}:
@@ -967,6 +1013,7 @@ def profile_tabular(
                     estimator_col=estimator_col,
                     thresholds=thresholds,
                     lower_is_better=lower_is_better,
+                    contrast=contrast,
                 )
                 sheet_reports.append(rep)
             return {
@@ -998,9 +1045,102 @@ def profile_tabular(
         estimator_col=estimator_col,
         thresholds=thresholds,
         lower_is_better=lower_is_better,
+        contrast=contrast,
     )
     return {
         "path": str(p),
         "kind": "delimited_table",
         "sheets": [rep],
     }
+
+
+def _contrast(contrast, groups, columns, rows, ci, letter):
+    """Describe numeric rows only. Avoid pretending a pairing or independent replicates."""
+    field, test, ref = contrast
+    strata = [g for g in groups if g != field]
+    buckets = {None: {test: [], ref: []}}
+    omitted = []
+    for row_no, row in rows:
+
+        def get(j):
+            return row[j].strip() if j < len(row) else ""
+
+        level = get(columns[field])
+        if level not in (test, ref):
+            omitted.append(row_no)
+            continue
+        kind, value = _classify_token(get(ci))
+        datum = (f"{letter}{row_no}", kind, value)
+        buckets[None][level].append(datum)
+        if strata:
+            key = tuple(get(columns[g]) for g in strata)
+            buckets.setdefault(key, {test: [], ref: []})[level].append(datum)
+    if not all(buckets[None].values()):
+        raise ValueError(f"Check {field} levels {test!r}, {ref!r}")
+    summaries = []
+    for key, arms in buckets.items():
+        values = {}
+        record = dict(stratum=dict(zip(strata, key)) if key is not None else None, arms={})
+        for level, points in arms.items():
+            vals = [(v, cell) for cell, k, v in points if k == "numeric"]
+            values[level] = vals
+            record["arms"][level] = dict(
+                n_all=len(points),
+                numeric_cells=[c for v, c in vals],
+                excluded=[(c, k) for c, k, v in points if k != "numeric"],
+                stats=_robust_stats(np.array([v for v, c in vals])),
+            )
+        summaries.append(record)
+        if not all(values.values()) or (key and "" in key):
+            record["status"] = "missing arm, stratum or numeric values"
+            continue
+        record["status"] = "descriptive"
+        for method in ("mean", "median"):
+
+            def center(g):
+                return record["arms"][g]["stats"][method]
+
+            delta = center(test) - center(ref)
+            flips = []
+            changes = []
+            for arm, sign in [(test, 1), (ref, -1)]:
+                vals = sorted(values[arm])
+                n = len(vals)
+                if n == 1:
+                    continue
+                for i, (v, cell) in enumerate(vals):
+                    if method == "mean":
+                        shift = (center(arm) - v) / (n - 1)
+                    else:
+
+                        def remaining(j):
+                            return vals[j + int(i <= j)][0]
+
+                        shifted = (remaining((n - 2) // 2) + remaining((n - 1) // 2)) / 2
+                        shift = shifted - center(arm)
+                    new = delta + sign * shift
+                    changes.append((abs(shift), cell, new))
+                    if delta * new < 0 and min(abs(delta), abs(new)) > 1e-12:
+                        flips.append(cell)
+            record[method] = dict(
+                delta=delta,
+                opposite_to_pooled=bool(
+                    key
+                    and delta * summaries[0][method]["delta"] < 0
+                    and min(abs(delta), abs(summaries[0][method]["delta"])) > 1e-12
+                ),
+                reversal_cells=flips,
+                most_influential=[],
+            )
+            if changes:
+                biggest = max(changes)[0]
+                record[method]["leave_one_range"] = [
+                    min(z for _, _, z in changes),
+                    max(z for _, _, z in changes),
+                ]
+                record[method]["most_influential"] = [
+                    dict(cell=c, delta_without=z)
+                    for change, c, z in changes
+                    if biggest > 1e-12 and abs(change - biggest) < 1e-12
+                ]
+    return dict(field=field, test=test, reference=ref, other_level_rows=omitted, comparisons=summaries)

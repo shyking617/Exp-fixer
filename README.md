@@ -1,4 +1,4 @@
-# Exp-fixer
+# Exp-fixer 1.2.0
 
 **实验结果判读与异常归因** · An agent skill for interpreting experimental results and investigating anomalies.
 
@@ -15,14 +15,19 @@ Exp-fixer helps an agent connect a scientific claim to a specific measurement, c
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
+export PYTHONDONTWRITEBYTECODE=1
 python3 -m pip install numpy scipy
 python3 skill/scripts/exp_audit.py tabular \
   skill/examples/minimal_example/sample_assay.csv \
   --group-cols batch,group --value-cols concentration_mg_L \
-  --out work/assay.json --brief
+  --contrast group Treated Control --out work/assay.json --brief
 ```
 
-在 `work/assay.json` 中查看 `sheets[0].anomalies` 的原始单元格和判据。目标列的 `joint_groups` 列出各批次和处理组的读数分母。示范如何把这些结果写成一份可复核报告，请看 [合成示意输出](skill/examples/minimal_example/sample_result_example.json)。
+在 `work/assay.json` 中查看 `sheets[0].anomalies` 的原始单元格和判据。目标列的 `joint_groups` 列出各批次和处理组的读数分母。目标列的 `contrast.comparisons` 列出总体与批次内差值。使用全部可定量记录时，处理减对照的均差约 +6.33 mg/L，中位数差只有 +0.40 mg/L。暂去 S05，均差降到 +0.35 mg/L。这个读数会改变效应量的判断，仍须回查原件。完整示意见 [合成示意输出](skill/examples/minimal_example/sample_result_example.json)。
+
+## 从原始格复算报告均值
+
+[第二个合成示例](skill/examples/mean_check/README.md) 提供可直接修改的复核计划、原始 CSV 和独立算式。工具会找出哪些单格遗漏能重现一个冲突的均值，同时保留全量计算和属实与否的证据缺口。
 
 ## 给 Agent 使用
 
@@ -44,6 +49,7 @@ python3 skill/scripts/exp_audit.py tabular \
 python3 -m pip install matplotlib openpyxl scikit-learn pypdf
 python3 tests/run_local_verification.py
 python3 tests/test_interpretation.py
+python3 tests/test_evidence.py
 ```
 
 测试含合成曲线、工作簿、PDF、长宽表和本地 Iris 重跑。它们用于复核程序行为。分析真实实验时，量程、单位、阈值和样本身份仍需从原始材料确认。

@@ -4,6 +4,7 @@ import csv
 import hashlib
 import platform
 import warnings
+from itertools import combinations
 from pathlib import Path
 
 import numpy as np
@@ -35,6 +36,8 @@ def replay(X, y, splits, models, out, *, metrics=None, row_ids=None, design):
     metrics = {"accuracy": accuracy_score} if metrics is None else metrics
     if y.ndim != 1 or len(X) != n or len(ids) != n or len(set(map(str, ids))) != n:
         raise ValueError("Check X, 1D target and unique source row IDs")
+    if set(metrics) & {"estimator", "split"}:
+        raise ValueError("Metric name conflicts with a key column")
     if not design or not splits or not models or not metrics:
         raise ValueError("Supply source/design, splits, estimators and metrics")
     for keys in [splits, models, metrics]:
@@ -82,6 +85,15 @@ def replay(X, y, splits, models, out, *, metrics=None, row_ids=None, design):
             )
         )
         partitions.append((name, tr, te))
+    log["split_overlap"] = [
+        dict(
+            splits=[a, b],
+            shared_train=int(np.intersect1d(tr_a, tr_b).size),
+            shared_test=int(np.intersect1d(te_a, te_b).size),
+            same_test_set=bool(np.array_equal(np.sort(te_a), np.sort(te_b))),
+        )
+        for (a, tr_a, te_a), (b, tr_b, te_b) in combinations(partitions, 2)
+    ]
     log["test_appearances_by_position"] = coverage
     log["unique_test_rows"] = int(np.count_nonzero(coverage))
     dump_json(log, dest / "run.json")
@@ -119,6 +131,74 @@ def replay(X, y, splits, models, out, *, metrics=None, row_ids=None, design):
                 writer.writerow([name, key, *[values.get(k, "") for k in metrics]])
                 f.flush()
                 dump_json(log, dest / "run.json")
+    log["accuracy_pairs"] = _compare(log, partitions, models, ids, y, coverage)
     log["status"] = "partial" if any("error" in r for r in log["runs"]) else "complete"
     dump_json(log, dest / "run.json")
     return log
+
+
+def _compare(log, partitions, models, ids, y, coverage):
+    """Descriptive decomposition, conditional on splits with both runs successful."""
+    lookup = {(r["split"], r["estimator"]): r for r in log["runs"]}
+    pairs = []
+    for a, b in combinations(models, 2):
+        folds = []
+        excluded = []
+        balance = np.zeros(len(ids), dtype=int)
+        seen = np.zeros_like(balance)
+        mistakes = np.zeros_like(balance)
+        for split, _, test in partitions:
+            ra, rb = lookup[split, a], lookup[split, b]
+            if "error" in ra or "error" in rb:
+                excluded.append(split)
+                continue
+            truth = y[test]
+            right_a = ra["pred"] == truth
+            right_b = rb["pred"] == truth
+            net = right_a.astype(int) - right_b.astype(int)
+            balance[test] += net
+            seen[test] += 1
+            mistakes[test] += ~(right_a & right_b)
+
+            def refs(mask):
+                return [ids[i] for i in test[mask]]
+
+            folds.append(
+                dict(
+                    split=split,
+                    n=len(test),
+                    resolution_pp=100 / len(test),
+                    both_correct=int((right_a & right_b).sum()),
+                    only_a_correct=refs(net > 0),
+                    only_b_correct=refs(net < 0),
+                    both_wrong=refs(~(right_a | right_b)),
+                    net_correct_a_minus_b=int(net.sum()),
+                    delta_pp=100 * net.mean(),
+                    by_class=[
+                        dict(label=c, n=int((truth == c).sum()), net_correct=int(net[truth == c].sum()))
+                        for c in log["label_order"]
+                    ],
+                )
+            )
+        result = dict(estimators=[a, b], matched=folds, excluded_splits=excluded)
+        if folds:
+            matched = seen > 0
+            result.update(
+                n_test_appearances=int(seen.sum()),
+                n_unique=int(matched.sum()),
+                equal_split_delta_pp=float(np.mean([f["delta_pp"] for f in folds])),
+                pooled_delta_pp=100 * float(balance.sum()) / seen.sum(),
+                equal_object_delta_pp=100 * float(np.mean(balance[matched] / seen[matched])),
+                error_objects=[
+                    dict(
+                        row_id=ids[i],
+                        matched_appearances=int(seen[i]),
+                        total_test_appearances=int(coverage[i]),
+                        at_least_one_wrong=int(mistakes[i]),
+                        net_correct=int(balance[i]),
+                    )
+                    for i in np.flatnonzero(mistakes)
+                ],
+            )
+        pairs.append(result)
+    return pairs
