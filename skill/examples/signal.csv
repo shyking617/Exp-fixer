@@ -1,0 +1,6 @@
+item,condition,signal_mV
+q1,reference,8
+q2,reference,12
+q3,treated,9
+q4,treated,11
+q5,treated,19

@@ -1,7 +1,0 @@
-sample,signal_mV,group,reported_mean_mV
-a,5.1,control,5.2
-b,5.2,control,
-c,5.3,control,
-d,9.1,trial,9.2
-e,9.3,trial,
-f,19.2,trial,

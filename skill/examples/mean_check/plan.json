@@ -1,4 +1,0 @@
-[
-  {"id":"control","sheet":"batch","range":"B2:B4","stat":"mean","unit":"mV","reported":{"cell":"D2","unit":"mV","decimals":1}},
-  {"id":"trial","sheet":"batch","range":"B5:B7","stat":"mean","unit":"mV","reported":{"cell":"D5","unit":"mV","decimals":1}}
-]
